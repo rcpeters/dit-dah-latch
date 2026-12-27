@@ -62,9 +62,15 @@ Full BOM, Amazon search terms, door pass-through wire bundle, Mermaid + ASCII sc
 
 - [x] Hardware BOM, dual-PD protection & wiring diagrams ([HARDWARE.md](./HARDWARE.md))
 - [x] Software architecture & protocol specification ([SOFTWARE.md](./SOFTWARE.md))
-- [ ] `core/morse_core` C++17 library, `tools/hash_secret.py` & host unit tests
-- [ ] ESPHome external component (`esp-idf`) & Matter (`esp-matter`) builds
+- [x] `core/morse_core` C++17 library, `tools/hash_secret.py` & host unit tests
+- [x] Interactive Wokwi ESP32-C6 simulator ([builds/wokwi/README.md](./builds/wokwi/README.md))
+- [x] ESPHome (`esp-idf`) & Matter (`esp-matter`) build scaffolds
 - [ ] Breadboard bring-up, door mounting & live tap test
+
+### Try It Right Now (No Hardware Required)
+
+- **Wokwi ESP32-C6 Simulator:** Open [builds/wokwi/README.md](./builds/wokwi/README.md) for 3-step instructions to paste `wokwi_single_file.ino` + `diagram.json` into [wokwi.com](https://wokwi.com/projects/new/esp32-c6) (demo password: **`OWL`** = `--- .-- .-..`).
+- **Host Unit Tests:** Build `tests/` with CMake + Ninja + CTest to verify the ITU Morse table, Hybrid Adaptive WPM decoder, RFC PBKDF2-HMAC-SHA256 crypto, password grammar, and lockout state machine.
 
 ---
 

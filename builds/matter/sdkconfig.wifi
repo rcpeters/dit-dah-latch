@@ -1,0 +1,4 @@
+# Matter-over-Wi-Fi preset (2.4 GHz Wi-Fi 6 + BLE commissioning)
+CONFIG_ENABLE_WIFI_STATION=y
+CONFIG_OPENTHREAD_ENABLED=n
+CONFIG_USE_MINIMAL_MDNS=y

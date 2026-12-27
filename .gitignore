@@ -1,0 +1,18 @@
+# Build outputs
+build/
+.esphome/
+builds/matter/build/
+builds/matter/sdkconfig
+builds/matter/sdkconfig.old
+builds/matter/managed_components/
+builds/wokwi/.pio/
+
+# Secrets & generated secret headers
+builds/esphome/secrets.yaml
+builds/matter/secrets.env
+**/default_secret.h
+
+# Python / editor artifacts
+__pycache__/
+*.pyc
+.vscode/.browse.c_cpp.db*
