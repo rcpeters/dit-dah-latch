@@ -13,11 +13,15 @@ bool PasswordManager::ensure_initialized(const uint8_t default_salt[kSaltLen],
                                          const uint8_t default_hash[kHashLen]) {
   if (store_.load_credentials(salt_, hash_)) {
     loaded_ = true;
+    is_default_ =
+        crypto::constant_time_equal(salt_, default_salt, kSaltLen) &&
+        crypto::constant_time_equal(hash_, default_hash, kHashLen);
     return true;
   }
   std::memcpy(salt_, default_salt, kSaltLen);
   std::memcpy(hash_, default_hash, kHashLen);
   loaded_ = store_.save_credentials(salt_, hash_);
+  is_default_ = loaded_;
   return loaded_;
 }
 
@@ -74,6 +78,7 @@ bool PasswordManager::update(std::string_view current,
 
   std::memcpy(salt_, new_salt, kSaltLen);
   std::memcpy(hash_, new_hash, kHashLen);
+  is_default_ = false;
   std::memset(new_salt, 0, sizeof(new_salt));
   std::memset(new_hash, 0, sizeof(new_hash));
   return true;

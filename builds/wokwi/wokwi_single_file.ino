@@ -15,16 +15,16 @@
 #include <limits>
 #include <string_view>
 
-inline constexpr uint32_t DEFAULT_PW_ITERATIONS = 10000u;
+inline constexpr uint32_t DEFAULT_PW_ITERATIONS = 100u;
 inline constexpr uint8_t DEFAULT_PW_SALT[16] = {
-    0xF9, 0xA6, 0x4D, 0x9B, 0xB1, 0x74, 0xC1, 0x51,
-    0x67, 0x13, 0xDA, 0xF5, 0xB5, 0x87, 0xB5, 0x9C
+    0x82, 0x10, 0xF4, 0xAC, 0x54, 0xC4, 0xE4, 0x54,
+    0xA5, 0xA6, 0xEF, 0x9D, 0x78, 0xCE, 0x42, 0xEC
 };
 inline constexpr uint8_t DEFAULT_PW_HASH[32] = {
-    0xDB, 0x3C, 0x0B, 0xAF, 0xC3, 0x04, 0x46, 0x60,
-    0xEB, 0x83, 0xA7, 0x3B, 0x6D, 0xA7, 0xCB, 0x32,
-    0x76, 0xEB, 0x2F, 0x87, 0xFE, 0xCC, 0xA5, 0xA4,
-    0x11, 0xB2, 0xED, 0xD1, 0xDA, 0x4E, 0xFC, 0xFF
+    0x3E, 0x83, 0x81, 0x96, 0x6E, 0x52, 0xE8, 0x71,
+    0x17, 0xF7, 0x39, 0xFA, 0xB8, 0x88, 0x65, 0xD3,
+    0x55, 0x7E, 0x95, 0x5C, 0xF7, 0x2C, 0x55, 0x2D,
+    0xEB, 0x43, 0xF0, 0x1B, 0x81, 0x7D, 0xD1, 0xF7
 };
 
 // --- hal_interfaces.hpp ---
@@ -49,6 +49,32 @@ struct LockEvent {
   float last_wpm = 0.0f;
 };
 
+struct TapDebugInfo {
+  size_t index = 0;
+  uint16_t press_ms = 0;
+  uint16_t gap_before_ms = 0;
+  float t_dot_live_ms = 120.0f;
+  uint32_t submit_timeout_ms = 1800;
+  bool aborted_stuck = false;
+};
+
+struct DecodeDebugInfo {
+  size_t symbol_count = 0;
+  uint16_t p_min_ms = 0;
+  uint16_t p_max_ms = 0;
+  float ratio = 0.0f;
+  bool clustered = false;
+  float t_seq_ms = 120.0f;
+  float tau_seq_ms = 240.0f;
+  float wpm = 10.0f;
+  char raw_symbols[320] = {};
+  char decoded_text[160] = {};
+  size_t word_count = 0;
+  bool has_unknown = false;
+  bool overflow = false;
+  const char* outcome = "";
+};
+
 class IPlatformHal {
  public:
   virtual ~IPlatformHal() = default;
@@ -59,6 +85,8 @@ class IPlatformHal {
   virtual void set_buzzer_hz(uint16_t hz) = 0;     // D2 LEDC PWM (0 = off)
   virtual void fill_random(uint8_t* dst, size_t len) = 0;
   virtual void on_event(const LockEvent& ev) = 0;  // HA / Matter adapter hook
+  virtual void on_tap_debug(const TapDebugInfo&) {}
+  virtual void on_decode_debug(const DecodeDebugInfo&) {}
 };
 
 class IPasswordStore {
@@ -119,7 +147,6 @@ bool constant_time_equal(const uint8_t* a, const uint8_t* b, size_t len);
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
-
 namespace morse_core {
 
 struct DecodedSequence {
@@ -160,6 +187,8 @@ class AdaptiveMorseDecoder {
   void commit_accepted_speed();           // Updates persistent EMA baseline
   void discard_pending_speed();           // Reverts live EMA after rejected input
   float current_wpm() const;
+  float live_dot_ms() const { return t_dot_live_; }
+  const DecodeDebugInfo& last_decode_debug() const { return last_debug_; }
 
  private:
   static float clamp_dot(float ms);
@@ -181,6 +210,7 @@ class AdaptiveMorseDecoder {
   float last_mu_dash_ = 360.0f;
   bool last_clustered_ = false;
   bool has_pending_speed_ = false;
+  DecodeDebugInfo last_debug_{};
 };
 
 }  // namespace morse_core
@@ -210,6 +240,7 @@ class PasswordManager {
 
   void set_iterations(uint32_t iterations) { iterations_ = iterations; }
   uint32_t iterations() const { return iterations_; }
+  bool is_default_password() const { return is_default_; }
 
  private:
   IPasswordStore& store_;
@@ -218,6 +249,7 @@ class PasswordManager {
   uint8_t hash_[kHashLen] = {};
   uint32_t iterations_ = 10000u;
   bool loaded_ = false;
+  bool is_default_ = false;
 };
 
 }  // namespace morse_core
@@ -294,6 +326,7 @@ class LockController {
   LockState state() const { return state_; }
   bool is_unlocked() const { return state_ == LockState::kUnlocking; }
   bool is_locked_out() const { return state_ == LockState::kLockedOut; }
+  bool is_default_password() const { return passwords_.is_default_password(); }
   uint8_t fail_count() const { return fail_count_; }
   float last_wpm() const { return last_wpm_; }
 
@@ -741,11 +774,12 @@ void AdaptiveMorseDecoder::on_press_release(uint16_t press_ms,
 
 uint32_t AdaptiveMorseDecoder::submit_timeout_ms() const {
   const float raw = 11.0f * t_dot_live_;
-  return static_cast<uint32_t>(std::clamp(raw, 1800.0f, 3000.0f));
+  return static_cast<uint32_t>(std::clamp(raw, 2200.0f, 3200.0f));
 }
 
 DecodedSequence AdaptiveMorseDecoder::finalize_sequence() {
   DecodedSequence out{};
+  last_debug_ = DecodeDebugInfo{};
   if (count_ == 0) {
     return out;
   }
@@ -762,8 +796,9 @@ DecodedSequence AdaptiveMorseDecoder::finalize_sequence() {
   last_clustered_ = false;
   has_pending_speed_ = false;
 
-  const bool mixed_lengths =
-      (p_min > 0) && (static_cast<float>(p_max) / static_cast<float>(p_min) >= 1.8f);
+  const float ratio =
+      (p_min > 0) ? (static_cast<float>(p_max) / static_cast<float>(p_min)) : 0.0f;
+  const bool mixed_lengths = (p_min > 0) && (ratio >= 1.8f);
 
   if (mixed_lengths) {
     // Phase 2: 1D 2-means cluster refinement seeded at min and max presses.
@@ -804,11 +839,30 @@ DecodedSequence AdaptiveMorseDecoder::finalize_sequence() {
 
   out.wpm = 1200.0f / t_seq;
 
+  last_debug_.symbol_count = count_;
+  last_debug_.p_min_ms = p_min;
+  last_debug_.p_max_ms = p_max;
+  last_debug_.ratio = ratio;
+  last_debug_.clustered = last_clustered_;
+  last_debug_.t_seq_ms = t_seq;
+  last_debug_.tau_seq_ms = tau_seq;
+  last_debug_.wpm = out.wpm;
+
+  size_t raw_pos = 0;
+  auto append_raw = [&](char c) {
+    if (raw_pos + 1 < sizeof(last_debug_.raw_symbols)) {
+      last_debug_.raw_symbols[raw_pos++] = c;
+      last_debug_.raw_symbols[raw_pos] = '\0';
+    }
+  };
+
   char glyph[8] = {};
   size_t glen = 0;
   for (size_t i = 0; i < count_; ++i) {
+    const char sym = (static_cast<float>(buf_[i].press_ms) < tau_seq) ? '.' : '-';
+    append_raw(sym);
     if (glen < sizeof(glyph) - 1) {
-      glyph[glen++] = (static_cast<float>(buf_[i].press_ms) < tau_seq) ? '.' : '-';
+      glyph[glen++] = sym;
     } else {
       out.has_unknown = true;
     }
@@ -820,11 +874,35 @@ DecodedSequence AdaptiveMorseDecoder::finalize_sequence() {
       glyph[glen] = '\0';
       out.append_char(morse_table_lookup(std::string_view(glyph, glen)));
       glen = 0;
-      if (!is_last && static_cast<float>(gap) >= 5.5f * t_seq) {
-        out.end_word();
+      if (!is_last) {
+        if (static_cast<float>(gap) >= 6.5f * t_seq) {
+          out.end_word();
+          append_raw(' ');
+          append_raw('/');
+          append_raw(' ');
+        } else {
+          append_raw(' ');
+        }
       }
     }
   }
+
+  last_debug_.word_count = out.word_count;
+  last_debug_.has_unknown = out.has_unknown;
+  last_debug_.overflow = out.overflow;
+  size_t txt_pos = 0;
+  for (size_t w = 0; w < out.word_count; ++w) {
+    if (w > 0 && txt_pos + 1 < sizeof(last_debug_.decoded_text)) {
+      last_debug_.decoded_text[txt_pos++] = ' ';
+    }
+    const std::string_view word = out.word(w);
+    for (char c : word) {
+      if (txt_pos + 1 < sizeof(last_debug_.decoded_text)) {
+        last_debug_.decoded_text[txt_pos++] = c;
+      }
+    }
+  }
+  last_debug_.decoded_text[txt_pos] = '\0';
 
   count_ = 0;
   t_dot_live_ = t_dot_ema_;
@@ -866,11 +944,15 @@ bool PasswordManager::ensure_initialized(const uint8_t default_salt[kSaltLen],
                                          const uint8_t default_hash[kHashLen]) {
   if (store_.load_credentials(salt_, hash_)) {
     loaded_ = true;
+    is_default_ =
+        crypto::constant_time_equal(salt_, default_salt, kSaltLen) &&
+        crypto::constant_time_equal(hash_, default_hash, kHashLen);
     return true;
   }
   std::memcpy(salt_, default_salt, kSaltLen);
   std::memcpy(hash_, default_hash, kHashLen);
   loaded_ = store_.save_credentials(salt_, hash_);
+  is_default_ = loaded_;
   return loaded_;
 }
 
@@ -927,6 +1009,7 @@ bool PasswordManager::update(std::string_view current,
 
   std::memcpy(salt_, new_salt, kSaltLen);
   std::memcpy(hash_, new_hash, kHashLen);
+  is_default_ = false;
   std::memset(new_salt, 0, sizeof(new_salt));
   std::memset(new_hash, 0, sizeof(new_hash));
   return true;
@@ -1047,8 +1130,43 @@ void FeedbackPlayer::tick(uint32_t now_ms, IPlatformHal& hal) {
 
 // --- lock_controller.cpp ---
 #include <algorithm>
+#include <cstring>
 
 namespace morse_core {
+namespace {
+
+bool join_words(const DecodedSequence& seq,
+                size_t start,
+                size_t end,
+                char out_buf[PasswordManager::kMaxPasswordLen + 1],
+                size_t* out_len) {
+  size_t pos = 0;
+  for (size_t i = start; i < end; ++i) {
+    const std::string_view w = seq.word(i);
+    if (pos + w.size() > PasswordManager::kMaxPasswordLen) {
+      return false;
+    }
+    std::memcpy(out_buf + pos, w.data(), w.size());
+    pos += w.size();
+  }
+  out_buf[pos] = '\0';
+  *out_len = pos;
+  return true;
+}
+
+void append_joined_note(DecodeDebugInfo& dbg, const char* joined) {
+  size_t len = std::strlen(dbg.decoded_text);
+  const char* prefix = " -> ";
+  const size_t cap = sizeof(dbg.decoded_text);
+  if (len + std::strlen(prefix) + std::strlen(joined) + 1 > cap) return;
+  std::memcpy(dbg.decoded_text + len, prefix, std::strlen(prefix));
+  len += std::strlen(prefix);
+  const size_t jlen = std::strlen(joined);
+  std::memcpy(dbg.decoded_text + len, joined, jlen);
+  dbg.decoded_text[len + jlen] = '\0';
+}
+
+}  // namespace
 
 LockController::LockController(IPlatformHal& hal, IPasswordStore& store)
     : hal_(hal), store_(store), passwords_(store, hal) {}
@@ -1154,34 +1272,84 @@ void LockController::remote_lock() {
 
 void LockController::evaluate_sequence() {
   const DecodedSequence seq = decoder_.finalize_sequence();
+  DecodeDebugInfo dbg = decoder_.last_decode_debug();
   last_wpm_ = seq.wpm;
 
   if (seq.word_count == 0 || seq.has_unknown || seq.overflow) {
+    dbg.outcome = seq.overflow ? "REJECT_OVERFLOW" : "REJECT_UNKNOWN_MORSE";
+    hal_.on_decode_debug(dbg);
     enter_feedback_no(true);
     return;
   }
 
-  if (seq.word_count == 1) {
-    if (passwords_.verify(seq.word(0))) {
-      decoder_.commit_accepted_speed();
-      enter_unlock(false);
-    } else {
-      enter_feedback_no(true);
+  // Scan for standalone "SET" delimiters to support forgiving extra pauses
+  // inside <Current>, <New1>, and <New2>.
+  size_t set_positions[3] = {};
+  size_t set_count = 0;
+  for (size_t i = 0; i < seq.word_count; ++i) {
+    if (seq.word(i) == "SET") {
+      if (set_count < 3) set_positions[set_count] = i;
+      ++set_count;
     }
+  }
+
+  if (set_count == 2) {
+    const size_t s1 = set_positions[0];
+    const size_t s2 = set_positions[1];
+    if (s1 > 0 && s2 > s1 + 1 && s2 + 1 < seq.word_count) {
+      char current[PasswordManager::kMaxPasswordLen + 1] = {};
+      char next1[PasswordManager::kMaxPasswordLen + 1] = {};
+      char next2[PasswordManager::kMaxPasswordLen + 1] = {};
+      size_t cur_len = 0, n1_len = 0, n2_len = 0;
+      const bool ok_lens =
+          join_words(seq, 0, s1, current, &cur_len) &&
+          join_words(seq, s1 + 1, s2, next1, &n1_len) &&
+          join_words(seq, s2 + 1, seq.word_count, next2, &n2_len);
+      if (ok_lens && passwords_.update(std::string_view(current, cur_len),
+                                       std::string_view(next1, n1_len),
+                                       std::string_view(next2, n2_len))) {
+        dbg.outcome = "SET_PASSWORD_OK";
+        hal_.on_decode_debug(dbg);
+        decoder_.commit_accepted_speed();
+        enter_feedback_ok();
+      } else {
+        dbg.outcome = "REJECT_SET_INVALID";
+        hal_.on_decode_debug(dbg);
+        enter_feedback_no(true);
+      }
+      return;
+    }
+    dbg.outcome = "REJECT_SET_INVALID";
+    hal_.on_decode_debug(dbg);
+    enter_feedback_no(true);
     return;
   }
 
-  if (seq.word_count == 5 && seq.word(1) == "SET" && seq.word(3) == "SET") {
-    if (passwords_.update(seq.word(0), seq.word(2), seq.word(4))) {
-      decoder_.commit_accepted_speed();
-      enter_feedback_ok();
-    } else {
-      enter_feedback_no(true);
-    }
+  // Unlock attempt: join all tokens so extra pauses between letters (e.g.
+  // "O WL" -> "OWL") still unlock seamlessly.
+  char joined[PasswordManager::kMaxPasswordLen + 1] = {};
+  size_t joined_len = 0;
+  if (!join_words(seq, 0, seq.word_count, joined, &joined_len)) {
+    dbg.outcome = "REJECT_TOO_LONG";
+    hal_.on_decode_debug(dbg);
+    enter_feedback_no(true);
     return;
   }
 
-  enter_feedback_no(true);
+  if (seq.word_count > 1) {
+    append_joined_note(dbg, joined);
+  }
+
+  if (passwords_.verify(std::string_view(joined, joined_len))) {
+    dbg.outcome = "UNLOCK_MATCH";
+    hal_.on_decode_debug(dbg);
+    decoder_.commit_accepted_speed();
+    enter_unlock(false);
+  } else {
+    dbg.outcome = "REJECT_WRONG_PASSWORD";
+    hal_.on_decode_debug(dbg);
+    enter_feedback_no(true);
+  }
 }
 
 void LockController::tick() {
@@ -1292,18 +1460,25 @@ void LockController::tick() {
             std::min<uint32_t>(gap_before, UINT16_MAX));
         decoder_.on_press_release(clamped_press, clamped_gap);
         last_release_ms_ = last_raw_change_ms_;
+        hal_.on_tap_debug({decoder_.symbol_count(), clamped_press, clamped_gap,
+                           decoder_.live_dot_ms(), decoder_.submit_timeout_ms(),
+                           false});
       }
     }
   }
 
   // Stuck-button guard while held down.
   if (state_ == LockState::kReceiving && stable_pressed_ && !stuck_aborted_) {
-    if (static_cast<uint32_t>(now - press_start_ms_) >
-        AdaptiveMorseDecoder::kStuckPressMs) {
+    const uint32_t held_ms = static_cast<uint32_t>(now - press_start_ms_);
+    if (held_ms > AdaptiveMorseDecoder::kStuckPressMs) {
       stuck_aborted_ = true;
       hal_.set_led(false);
       hal_.set_buzzer_hz(0);
       decoder_.reset_buffer();
+      hal_.on_tap_debug({0,
+                         static_cast<uint16_t>(std::min<uint32_t>(held_ms, UINT16_MAX)),
+                         0, decoder_.live_dot_ms(), decoder_.submit_timeout_ms(),
+                         true});
     }
   }
 
@@ -1325,9 +1500,16 @@ namespace {
 
 // Pin mapping matches HARDWARE.md (Table A) verbatim.
 constexpr int kPinButton = 0;   // D0 (GPIO0): INPUT_PULLUP, active-LOW
-constexpr int kPinLock = 1;     // D1 (GPIO1): LR7843 MOSFET (Green LED in Wokwi)
+constexpr int kPinLock = 1;     // D1 (GPIO1): LR7843 MOSFET (relay1 IN in Wokwi)
 constexpr int kPinBuzzer = 2;   // D2 (GPIO2): 3.3V Passive Piezo Buzzer via 100 Ohm
 constexpr int kPinLed = 21;     // D3 (GPIO21): Gebildet Red LED
+
+// Simulator-only visual latch servo on GPIO4 (mirrors D1 lock state).
+constexpr int kPinServo = 4;
+constexpr uint8_t kBuzzerChannel = 0;
+constexpr uint8_t kServoChannel = 1;
+constexpr uint32_t kServoLockedDuty = 819;    // 50 Hz, 14-bit: ~1000 us (0 deg)
+constexpr uint32_t kServoUnlockedDuty = 1638; // 50 Hz, 14-bit: ~2000 us (180 deg)
 
 constexpr const char* kNvsNamespace = "morse_lock";
 
@@ -1357,8 +1539,12 @@ class Esp32SimHal : public morse_core::IPlatformHal {
     pinMode(kPinButton, INPUT_PULLUP);
 
     pinMode(kPinBuzzer, OUTPUT);
-    ledcAttach(kPinBuzzer, 700, 10);
+    ledcAttachChannel(kPinBuzzer, 700, 10, kBuzzerChannel);
     ledcWriteTone(kPinBuzzer, 0);
+
+    // Visual latch servo starts in locked position (fail-secure).
+    ledcAttachChannel(kPinServo, 50, 14, kServoChannel);
+    ledcWrite(kPinServo, kServoLockedDuty);
   }
 
   uint32_t now_ms() const override { return millis(); }
@@ -1369,6 +1555,12 @@ class Esp32SimHal : public morse_core::IPlatformHal {
 
   void set_lock_energized(bool on) override {
     digitalWrite(kPinLock, on ? HIGH : LOW);
+    ledcWrite(kPinServo, on ? kServoUnlockedDuty : kServoLockedDuty);
+    if (on != lock_on_) {
+      lock_on_ = on;
+      Serial.println(on ? "[LOCK] UNLOCKED (relay ON, latch OPEN)"
+                        : "[LOCK] LOCKED (relay OFF, latch CLOSED)");
+    }
   }
 
   void set_led(bool on) override {
@@ -1385,13 +1577,59 @@ class Esp32SimHal : public morse_core::IPlatformHal {
     esp_fill_random(dst, len);
   }
 
+  void set_controller(const morse_core::LockController* ctrl) { ctrl_ = ctrl; }
+
   void on_event(const morse_core::LockEvent& ev) override {
     Serial.printf("[EVENT] %s (fail_count=%u, last_wpm=%.1f)\n",
                   event_name(ev.type), ev.fail_count, ev.last_wpm);
+    if (ev.type == morse_core::LockEventType::kPasswordChanged) {
+      Serial.println("[DEBUG] Custom password set — verbose Morse debug disabled.");
+    }
+  }
+
+  void on_tap_debug(const morse_core::TapDebugInfo& info) override {
+    if (!debug_enabled()) return;
+    if (info.aborted_stuck) {
+      Serial.printf("[TAP] ABORTED (>2000ms stuck guard, held=%ums)\n",
+                    info.press_ms);
+      return;
+    }
+    Serial.printf("[TAP #%u] press=%ums  gap=%ums  (T_dot=%.0fms, timeout=%lums)\n",
+                  static_cast<unsigned>(info.index),
+                  info.press_ms,
+                  info.gap_before_ms,
+                  info.t_dot_live_ms,
+                  static_cast<unsigned long>(info.submit_timeout_ms));
+  }
+
+  void on_decode_debug(const morse_core::DecodeDebugInfo& info) override {
+    if (!debug_enabled()) return;
+    Serial.printf(
+        "[DECODE] syms=%u min=%ums max=%ums ratio=%.2f clustered=%s T=%.0fms tau=%.0fms (%.1f WPM)\n",
+        static_cast<unsigned>(info.symbol_count),
+        info.p_min_ms,
+        info.p_max_ms,
+        info.ratio,
+        info.clustered ? "yes" : "no",
+        info.t_seq_ms,
+        info.tau_seq_ms,
+        info.wpm);
+    Serial.printf("[MORSE]  %s\n", info.raw_symbols);
+    Serial.printf("[TEXT]   \"%s\" (words=%u, unknown=%s) -> %s\n",
+                  info.decoded_text,
+                  static_cast<unsigned>(info.word_count),
+                  info.has_unknown ? "yes" : "no",
+                  info.outcome);
   }
 
  private:
+  bool debug_enabled() const {
+    return ctrl_ != nullptr && ctrl_->is_default_password();
+  }
+
+  const morse_core::LockController* ctrl_ = nullptr;
   uint16_t current_hz_ = 0;
+  bool lock_on_ = false;
 };
 
 class PreferencesStore : public morse_core::IPasswordStore {
@@ -1473,14 +1711,20 @@ void handle_serial_command(String cmd) {
 void setup() {
   Serial.begin(115200);
   g_hal.init_pins();
+  g_hal.set_controller(&g_lock);
   g_store.begin();
   g_lock.set_pbkdf2_iterations(DEFAULT_PW_ITERATIONS);
   g_lock.begin(DEFAULT_PW_SALT, DEFAULT_PW_HASH);
 
   Serial.println();
   Serial.println("=== DitDah Latch — Wokwi ESP32-C6 Simulator ===");
-  Serial.println("Pins: D0(GPIO0)=Button, D1(GPIO1)=Lock, D2(GPIO2)=Buzzer, D3(GPIO21)=Red LED");
+  Serial.println("Pins: D0(GPIO0)=Button, D1(GPIO1)=Relay/Lock, D2(GPIO2)=Buzzer, D3(GPIO21)=Red LED, GPIO4=Latch Servo");
   Serial.println("Demo password: OWL (--- .-- .-..)");
+  if (g_lock.is_default_password()) {
+    Serial.println("Verbose Morse debug: ENABLED (active while default password OWL is set)");
+  } else {
+    Serial.println("Verbose Morse debug: DISABLED (custom password is set)");
+  }
   Serial.println("Change password: <Current> SET <New> SET <New>  (SET = ... . -)");
   Serial.println("Serial commands: unlock | lock | status | reset");
 }

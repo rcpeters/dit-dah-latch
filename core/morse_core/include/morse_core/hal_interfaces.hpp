@@ -21,6 +21,32 @@ struct LockEvent {
   float last_wpm = 0.0f;
 };
 
+struct TapDebugInfo {
+  size_t index = 0;
+  uint16_t press_ms = 0;
+  uint16_t gap_before_ms = 0;
+  float t_dot_live_ms = 120.0f;
+  uint32_t submit_timeout_ms = 1800;
+  bool aborted_stuck = false;
+};
+
+struct DecodeDebugInfo {
+  size_t symbol_count = 0;
+  uint16_t p_min_ms = 0;
+  uint16_t p_max_ms = 0;
+  float ratio = 0.0f;
+  bool clustered = false;
+  float t_seq_ms = 120.0f;
+  float tau_seq_ms = 240.0f;
+  float wpm = 10.0f;
+  char raw_symbols[320] = {};
+  char decoded_text[160] = {};
+  size_t word_count = 0;
+  bool has_unknown = false;
+  bool overflow = false;
+  const char* outcome = "";
+};
+
 class IPlatformHal {
  public:
   virtual ~IPlatformHal() = default;
@@ -31,6 +57,8 @@ class IPlatformHal {
   virtual void set_buzzer_hz(uint16_t hz) = 0;     // D2 LEDC PWM (0 = off)
   virtual void fill_random(uint8_t* dst, size_t len) = 0;
   virtual void on_event(const LockEvent& ev) = 0;  // HA / Matter adapter hook
+  virtual void on_tap_debug(const TapDebugInfo&) {}
+  virtual void on_decode_debug(const DecodeDebugInfo&) {}
 };
 
 class IPasswordStore {

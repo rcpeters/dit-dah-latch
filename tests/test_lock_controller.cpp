@@ -52,6 +52,8 @@ class SimHal : public IPlatformHal {
   uint16_t buzzer_hz = 0;
   std::vector<LockEvent> events;
   std::vector<uint16_t> buzzer_tones_seen;
+  size_t tap_debug_count = 0;
+  DecodeDebugInfo last_decode_debug{};
 
   uint32_t now_ms() const override { return clock_ms; }
   bool is_button_pressed() const override { return button; }
@@ -67,6 +69,10 @@ class SimHal : public IPlatformHal {
     for (size_t i = 0; i < len; ++i) dst[i] = static_cast<uint8_t>(0xA5 + i);
   }
   void on_event(const LockEvent& ev) override { events.push_back(ev); }
+  void on_tap_debug(const TapDebugInfo&) override { ++tap_debug_count; }
+  void on_decode_debug(const DecodeDebugInfo& dbg) override {
+    last_decode_debug = dbg;
+  }
 };
 
 class SimStore : public IPasswordStore {
@@ -128,8 +134,8 @@ void tap_phrase(SimHal& hal, LockController& ctrl, std::string_view phrase, uint
       step_ms(hal, ctrl, 2 * unit_ms);  // +1 already waited = 3T char gap
     }
   }
-  // Wait long enough past submit timeout (max 3000 ms) to trigger evaluation.
-  step_ms(hal, ctrl, 3200);
+  // Wait long enough past submit timeout (max 3200 ms) to trigger evaluation.
+  step_ms(hal, ctrl, 3400);
 }
 
 void make_default_creds(const char* pw, uint8_t salt[16], uint8_t hash[32]) {
@@ -160,6 +166,7 @@ TEST_CASE(boot_fail_secure_and_valid_unlock) {
   CHECK(!hal.lock_on);
   CHECK(!hal.led_on);
   CHECK_EQ(hal.buzzer_hz, static_cast<uint16_t>(0));
+  CHECK(ctrl.is_default_password());
 
   // Tap OWL -> unlocks with 700 Hz sidetone and ascending chime
   tap_phrase(hal, ctrl, "OWL");
@@ -171,6 +178,13 @@ TEST_CASE(boot_fail_secure_and_valid_unlock) {
   CHECK(saw_tone(hal, 784));
   CHECK(!hal.events.empty());
   CHECK(hal.events.back().type == LockEventType::kMorseUnlock);
+  CHECK_EQ(hal.tap_debug_count, static_cast<size_t>(10));
+  CHECK_EQ(std::string_view(hal.last_decode_debug.raw_symbols),
+           std::string_view("--- .-- .-.."));
+  CHECK_EQ(std::string_view(hal.last_decode_debug.decoded_text),
+           std::string_view("OWL"));
+  CHECK_EQ(std::string_view(hal.last_decode_debug.outcome),
+           std::string_view("UNLOCK_MATCH"));
 
   // Auto-relocks after 4000 ms
   step_ms(hal, ctrl, 4100);
@@ -200,6 +214,7 @@ TEST_CASE(bad_code_plays_no_and_in_band_password_change_persists) {
   // Change password: OWL SET FOX SET FOX
   hal.buzzer_tones_seen.clear();
   tap_phrase(hal, ctrl, "OWL SET FOX SET FOX");
+  CHECK(!ctrl.is_default_password());
   CHECK(saw_tone(hal, 880));  // OK pattern playing
   CHECK_EQ(ctrl.fail_count(), static_cast<uint8_t>(0));
   CHECK(ctrl.state() == LockState::kFeedbackOk);
@@ -211,6 +226,7 @@ TEST_CASE(bad_code_plays_no_and_in_band_password_change_persists) {
   LockController rebooted(hal, store);
   rebooted.set_pbkdf2_iterations(100);
   rebooted.begin(salt, hash);
+  CHECK(!rebooted.is_default_password());
 
   // Old password now fails
   hal.buzzer_tones_seen.clear();
@@ -282,6 +298,56 @@ TEST_CASE(stuck_button_aborts_without_false_attempt) {
   step_ms(hal, ctrl, 500);
   CHECK_EQ(ctrl.fail_count(), static_cast<uint8_t>(0));
   CHECK(ctrl.state() == LockState::kIdle);
+}
+
+TEST_CASE(forgiving_long_inter_letter_pauses) {
+  SimHal hal;
+  SimStore store;
+  LockController ctrl(hal, store);
+  ctrl.set_pbkdf2_iterations(100);
+
+  uint8_t salt[16], hash[32];
+  make_default_creds("OWL", salt, hash);
+  ctrl.begin(salt, hash);
+
+  // Exact timing trace from user's Wokwi log ("O" [1196ms] "W" [799ms] "L")
+  const struct {
+    uint32_t gap_ms;
+    uint32_t press_ms;
+  } kTrace[] = {
+      {0, 398},    {168, 382},  {183, 532},  // O (---)
+      {1196, 166}, {119, 448},  {165, 451},  // W (.--)
+      {799, 148},  {151, 380},  {168, 184}, {115, 116},  // L (.-..)
+  };
+
+  for (const auto& ev : kTrace) {
+    if (ev.gap_ms > 0) step_ms(hal, ctrl, ev.gap_ms);
+    hal.button = true;
+    step_ms(hal, ctrl, ev.press_ms);
+    hal.button = false;
+  }
+  step_ms(hal, ctrl, 3400);
+
+  CHECK(ctrl.is_unlocked());
+  CHECK_EQ(std::string_view(hal.last_decode_debug.outcome),
+           std::string_view("UNLOCK_MATCH"));
+  CHECK_EQ(std::string_view(hal.last_decode_debug.decoded_text),
+           std::string_view("O WL -> OWL"));
+
+  // Relock and verify forgiving SET with extra pauses inside current/new words
+  ctrl.remote_lock();
+  tap_phrase(hal, ctrl, "O WL SET F OX SET FOX");
+  CHECK(ctrl.state() == LockState::kFeedbackOk);
+  CHECK_EQ(std::string_view(hal.last_decode_debug.outcome),
+           std::string_view("SET_PASSWORD_OK"));
+  step_ms(hal, ctrl, 3000);
+
+  // Incomplete SET (only 1 delimiter) must fail
+  tap_phrase(hal, ctrl, "FOX SET DOG");
+  CHECK(!ctrl.is_unlocked());
+  CHECK_EQ(ctrl.fail_count(), static_cast<uint8_t>(1));
+  CHECK_EQ(std::string_view(hal.last_decode_debug.outcome),
+           std::string_view("REJECT_WRONG_PASSWORD"));
 }
 
 int main() { return test_harness::run_all(); }

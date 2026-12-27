@@ -9,9 +9,16 @@ namespace {
 
 // Pin mapping matches HARDWARE.md (Table A) verbatim.
 constexpr int kPinButton = 0;   // D0 (GPIO0): INPUT_PULLUP, active-LOW
-constexpr int kPinLock = 1;     // D1 (GPIO1): LR7843 MOSFET (Green LED in Wokwi)
+constexpr int kPinLock = 1;     // D1 (GPIO1): LR7843 MOSFET (relay1 IN in Wokwi)
 constexpr int kPinBuzzer = 2;   // D2 (GPIO2): 3.3V Passive Piezo Buzzer via 100 Ohm
 constexpr int kPinLed = 21;     // D3 (GPIO21): Gebildet Red LED
+
+// Simulator-only visual latch servo on GPIO4 (mirrors D1 lock state).
+constexpr int kPinServo = 4;
+constexpr uint8_t kBuzzerChannel = 0;
+constexpr uint8_t kServoChannel = 1;
+constexpr uint32_t kServoLockedDuty = 819;    // 50 Hz, 14-bit: ~1000 us (0 deg)
+constexpr uint32_t kServoUnlockedDuty = 1638; // 50 Hz, 14-bit: ~2000 us (180 deg)
 
 constexpr const char* kNvsNamespace = "morse_lock";
 
@@ -41,8 +48,12 @@ class Esp32SimHal : public morse_core::IPlatformHal {
     pinMode(kPinButton, INPUT_PULLUP);
 
     pinMode(kPinBuzzer, OUTPUT);
-    ledcAttach(kPinBuzzer, 700, 10);
+    ledcAttachChannel(kPinBuzzer, 700, 10, kBuzzerChannel);
     ledcWriteTone(kPinBuzzer, 0);
+
+    // Visual latch servo starts in locked position (fail-secure).
+    ledcAttachChannel(kPinServo, 50, 14, kServoChannel);
+    ledcWrite(kPinServo, kServoLockedDuty);
   }
 
   uint32_t now_ms() const override { return millis(); }
@@ -53,6 +64,12 @@ class Esp32SimHal : public morse_core::IPlatformHal {
 
   void set_lock_energized(bool on) override {
     digitalWrite(kPinLock, on ? HIGH : LOW);
+    ledcWrite(kPinServo, on ? kServoUnlockedDuty : kServoLockedDuty);
+    if (on != lock_on_) {
+      lock_on_ = on;
+      Serial.println(on ? "[LOCK] UNLOCKED (relay ON, latch OPEN)"
+                        : "[LOCK] LOCKED (relay OFF, latch CLOSED)");
+    }
   }
 
   void set_led(bool on) override {
@@ -69,13 +86,59 @@ class Esp32SimHal : public morse_core::IPlatformHal {
     esp_fill_random(dst, len);
   }
 
+  void set_controller(const morse_core::LockController* ctrl) { ctrl_ = ctrl; }
+
   void on_event(const morse_core::LockEvent& ev) override {
     Serial.printf("[EVENT] %s (fail_count=%u, last_wpm=%.1f)\n",
                   event_name(ev.type), ev.fail_count, ev.last_wpm);
+    if (ev.type == morse_core::LockEventType::kPasswordChanged) {
+      Serial.println("[DEBUG] Custom password set — verbose Morse debug disabled.");
+    }
+  }
+
+  void on_tap_debug(const morse_core::TapDebugInfo& info) override {
+    if (!debug_enabled()) return;
+    if (info.aborted_stuck) {
+      Serial.printf("[TAP] ABORTED (>2000ms stuck guard, held=%ums)\n",
+                    info.press_ms);
+      return;
+    }
+    Serial.printf("[TAP #%u] press=%ums  gap=%ums  (T_dot=%.0fms, timeout=%lums)\n",
+                  static_cast<unsigned>(info.index),
+                  info.press_ms,
+                  info.gap_before_ms,
+                  info.t_dot_live_ms,
+                  static_cast<unsigned long>(info.submit_timeout_ms));
+  }
+
+  void on_decode_debug(const morse_core::DecodeDebugInfo& info) override {
+    if (!debug_enabled()) return;
+    Serial.printf(
+        "[DECODE] syms=%u min=%ums max=%ums ratio=%.2f clustered=%s T=%.0fms tau=%.0fms (%.1f WPM)\n",
+        static_cast<unsigned>(info.symbol_count),
+        info.p_min_ms,
+        info.p_max_ms,
+        info.ratio,
+        info.clustered ? "yes" : "no",
+        info.t_seq_ms,
+        info.tau_seq_ms,
+        info.wpm);
+    Serial.printf("[MORSE]  %s\n", info.raw_symbols);
+    Serial.printf("[TEXT]   \"%s\" (words=%u, unknown=%s) -> %s\n",
+                  info.decoded_text,
+                  static_cast<unsigned>(info.word_count),
+                  info.has_unknown ? "yes" : "no",
+                  info.outcome);
   }
 
  private:
+  bool debug_enabled() const {
+    return ctrl_ != nullptr && ctrl_->is_default_password();
+  }
+
+  const morse_core::LockController* ctrl_ = nullptr;
   uint16_t current_hz_ = 0;
+  bool lock_on_ = false;
 };
 
 class PreferencesStore : public morse_core::IPasswordStore {
@@ -157,14 +220,20 @@ void handle_serial_command(String cmd) {
 void setup() {
   Serial.begin(115200);
   g_hal.init_pins();
+  g_hal.set_controller(&g_lock);
   g_store.begin();
   g_lock.set_pbkdf2_iterations(DEFAULT_PW_ITERATIONS);
   g_lock.begin(DEFAULT_PW_SALT, DEFAULT_PW_HASH);
 
   Serial.println();
   Serial.println("=== DitDah Latch — Wokwi ESP32-C6 Simulator ===");
-  Serial.println("Pins: D0(GPIO0)=Button, D1(GPIO1)=Lock, D2(GPIO2)=Buzzer, D3(GPIO21)=Red LED");
+  Serial.println("Pins: D0(GPIO0)=Button, D1(GPIO1)=Relay/Lock, D2(GPIO2)=Buzzer, D3(GPIO21)=Red LED, GPIO4=Latch Servo");
   Serial.println("Demo password: OWL (--- .-- .-..)");
+  if (g_lock.is_default_password()) {
+    Serial.println("Verbose Morse debug: ENABLED (active while default password OWL is set)");
+  } else {
+    Serial.println("Verbose Morse debug: DISABLED (custom password is set)");
+  }
   Serial.println("Change password: <Current> SET <New> SET <New>  (SET = ... . -)");
   Serial.println("Serial commands: unlock | lock | status | reset");
 }

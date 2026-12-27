@@ -32,20 +32,6 @@
       "attrs": { "value": "220" }
     },
     {
-      "type": "wokwi-led",
-      "id": "led_lock",
-      "top": 130,
-      "left": 340,
-      "attrs": { "color": "green", "label": "LOCK (GPIO1)" }
-    },
-    {
-      "type": "wokwi-resistor",
-      "id": "r_led_lock",
-      "top": 195,
-      "left": 335,
-      "attrs": { "value": "220" }
-    },
-    {
       "type": "wokwi-buzzer",
       "id": "bz1",
       "top": 140,
@@ -58,6 +44,34 @@
       "top": 240,
       "left": 210,
       "attrs": { "value": "100" }
+    },
+    {
+      "type": "wokwi-relay-module",
+      "id": "relay1",
+      "top": 20,
+      "left": 440,
+      "attrs": { "transistor": "npn" }
+    },
+    {
+      "type": "wokwi-led",
+      "id": "led_lock",
+      "top": 130,
+      "left": 455,
+      "attrs": { "color": "green", "label": "LOCK (NO)" }
+    },
+    {
+      "type": "wokwi-resistor",
+      "id": "r_led_lock",
+      "top": 195,
+      "left": 450,
+      "attrs": { "value": "220" }
+    },
+    {
+      "type": "wokwi-servo",
+      "id": "servo_lock",
+      "top": 220,
+      "left": 330,
+      "attrs": { "horn": "single", "hornColor": "#2ecc71" }
     }
   ],
   "connections": [
@@ -68,12 +82,19 @@
     [ "esp:21", "led_btn:A", "red", [] ],
     [ "led_btn:C", "r_led_btn:1", "black", [] ],
     [ "r_led_btn:2", "esp:GND.2", "black", [] ],
-    [ "esp:1", "led_lock:A", "limegreen", [] ],
-    [ "led_lock:C", "r_led_lock:1", "black", [] ],
-    [ "r_led_lock:2", "esp:GND.2", "black", [] ],
     [ "esp:2", "r_bz:1", "orange", [] ],
     [ "r_bz:2", "bz1:2", "orange", [] ],
-    [ "bz1:1", "esp:GND.1", "black", [] ]
+    [ "bz1:1", "esp:GND.1", "black", [] ],
+    [ "esp:5V", "relay1:VCC", "red", [] ],
+    [ "esp:GND.2", "relay1:GND", "black", [] ],
+    [ "esp:1", "relay1:IN", "limegreen", [] ],
+    [ "esp:5V", "relay1:COM", "red", [] ],
+    [ "relay1:NO", "led_lock:A", "limegreen", [] ],
+    [ "led_lock:C", "r_led_lock:1", "black", [] ],
+    [ "r_led_lock:2", "esp:GND.2", "black", [] ],
+    [ "esp:5V", "servo_lock:V+", "red", [] ],
+    [ "esp:GND.2", "servo_lock:GND", "black", [] ],
+    [ "esp:4", "servo_lock:PWM", "cyan", [] ]
   ],
   "dependencies": {}
 }

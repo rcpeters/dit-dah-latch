@@ -27,6 +27,7 @@ class PasswordManager {
 
   void set_iterations(uint32_t iterations) { iterations_ = iterations; }
   uint32_t iterations() const { return iterations_; }
+  bool is_default_password() const { return is_default_; }
 
  private:
   IPasswordStore& store_;
@@ -35,6 +36,7 @@ class PasswordManager {
   uint8_t hash_[kHashLen] = {};
   uint32_t iterations_ = 10000u;
   bool loaded_ = false;
+  bool is_default_ = false;
 };
 
 }  // namespace morse_core

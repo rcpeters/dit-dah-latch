@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <string_view>
 
+#include "morse_core/hal_interfaces.hpp"
+
 namespace morse_core {
 
 struct DecodedSequence {
@@ -44,6 +46,8 @@ class AdaptiveMorseDecoder {
   void commit_accepted_speed();           // Updates persistent EMA baseline
   void discard_pending_speed();           // Reverts live EMA after rejected input
   float current_wpm() const;
+  float live_dot_ms() const { return t_dot_live_; }
+  const DecodeDebugInfo& last_decode_debug() const { return last_debug_; }
 
  private:
   static float clamp_dot(float ms);
@@ -65,6 +69,7 @@ class AdaptiveMorseDecoder {
   float last_mu_dash_ = 360.0f;
   bool last_clustered_ = false;
   bool has_pending_speed_ = false;
+  DecodeDebugInfo last_debug_{};
 };
 
 }  // namespace morse_core

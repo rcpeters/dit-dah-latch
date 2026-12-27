@@ -1,8 +1,43 @@
 #include "morse_core/lock_controller.hpp"
 
 #include <algorithm>
+#include <cstring>
 
 namespace morse_core {
+namespace {
+
+bool join_words(const DecodedSequence& seq,
+                size_t start,
+                size_t end,
+                char out_buf[PasswordManager::kMaxPasswordLen + 1],
+                size_t* out_len) {
+  size_t pos = 0;
+  for (size_t i = start; i < end; ++i) {
+    const std::string_view w = seq.word(i);
+    if (pos + w.size() > PasswordManager::kMaxPasswordLen) {
+      return false;
+    }
+    std::memcpy(out_buf + pos, w.data(), w.size());
+    pos += w.size();
+  }
+  out_buf[pos] = '\0';
+  *out_len = pos;
+  return true;
+}
+
+void append_joined_note(DecodeDebugInfo& dbg, const char* joined) {
+  size_t len = std::strlen(dbg.decoded_text);
+  const char* prefix = " -> ";
+  const size_t cap = sizeof(dbg.decoded_text);
+  if (len + std::strlen(prefix) + std::strlen(joined) + 1 > cap) return;
+  std::memcpy(dbg.decoded_text + len, prefix, std::strlen(prefix));
+  len += std::strlen(prefix);
+  const size_t jlen = std::strlen(joined);
+  std::memcpy(dbg.decoded_text + len, joined, jlen);
+  dbg.decoded_text[len + jlen] = '\0';
+}
+
+}  // namespace
 
 LockController::LockController(IPlatformHal& hal, IPasswordStore& store)
     : hal_(hal), store_(store), passwords_(store, hal) {}
@@ -108,34 +143,84 @@ void LockController::remote_lock() {
 
 void LockController::evaluate_sequence() {
   const DecodedSequence seq = decoder_.finalize_sequence();
+  DecodeDebugInfo dbg = decoder_.last_decode_debug();
   last_wpm_ = seq.wpm;
 
   if (seq.word_count == 0 || seq.has_unknown || seq.overflow) {
+    dbg.outcome = seq.overflow ? "REJECT_OVERFLOW" : "REJECT_UNKNOWN_MORSE";
+    hal_.on_decode_debug(dbg);
     enter_feedback_no(true);
     return;
   }
 
-  if (seq.word_count == 1) {
-    if (passwords_.verify(seq.word(0))) {
-      decoder_.commit_accepted_speed();
-      enter_unlock(false);
-    } else {
-      enter_feedback_no(true);
+  // Scan for standalone "SET" delimiters to support forgiving extra pauses
+  // inside <Current>, <New1>, and <New2>.
+  size_t set_positions[3] = {};
+  size_t set_count = 0;
+  for (size_t i = 0; i < seq.word_count; ++i) {
+    if (seq.word(i) == "SET") {
+      if (set_count < 3) set_positions[set_count] = i;
+      ++set_count;
     }
+  }
+
+  if (set_count == 2) {
+    const size_t s1 = set_positions[0];
+    const size_t s2 = set_positions[1];
+    if (s1 > 0 && s2 > s1 + 1 && s2 + 1 < seq.word_count) {
+      char current[PasswordManager::kMaxPasswordLen + 1] = {};
+      char next1[PasswordManager::kMaxPasswordLen + 1] = {};
+      char next2[PasswordManager::kMaxPasswordLen + 1] = {};
+      size_t cur_len = 0, n1_len = 0, n2_len = 0;
+      const bool ok_lens =
+          join_words(seq, 0, s1, current, &cur_len) &&
+          join_words(seq, s1 + 1, s2, next1, &n1_len) &&
+          join_words(seq, s2 + 1, seq.word_count, next2, &n2_len);
+      if (ok_lens && passwords_.update(std::string_view(current, cur_len),
+                                       std::string_view(next1, n1_len),
+                                       std::string_view(next2, n2_len))) {
+        dbg.outcome = "SET_PASSWORD_OK";
+        hal_.on_decode_debug(dbg);
+        decoder_.commit_accepted_speed();
+        enter_feedback_ok();
+      } else {
+        dbg.outcome = "REJECT_SET_INVALID";
+        hal_.on_decode_debug(dbg);
+        enter_feedback_no(true);
+      }
+      return;
+    }
+    dbg.outcome = "REJECT_SET_INVALID";
+    hal_.on_decode_debug(dbg);
+    enter_feedback_no(true);
     return;
   }
 
-  if (seq.word_count == 5 && seq.word(1) == "SET" && seq.word(3) == "SET") {
-    if (passwords_.update(seq.word(0), seq.word(2), seq.word(4))) {
-      decoder_.commit_accepted_speed();
-      enter_feedback_ok();
-    } else {
-      enter_feedback_no(true);
-    }
+  // Unlock attempt: join all tokens so extra pauses between letters (e.g.
+  // "O WL" -> "OWL") still unlock seamlessly.
+  char joined[PasswordManager::kMaxPasswordLen + 1] = {};
+  size_t joined_len = 0;
+  if (!join_words(seq, 0, seq.word_count, joined, &joined_len)) {
+    dbg.outcome = "REJECT_TOO_LONG";
+    hal_.on_decode_debug(dbg);
+    enter_feedback_no(true);
     return;
   }
 
-  enter_feedback_no(true);
+  if (seq.word_count > 1) {
+    append_joined_note(dbg, joined);
+  }
+
+  if (passwords_.verify(std::string_view(joined, joined_len))) {
+    dbg.outcome = "UNLOCK_MATCH";
+    hal_.on_decode_debug(dbg);
+    decoder_.commit_accepted_speed();
+    enter_unlock(false);
+  } else {
+    dbg.outcome = "REJECT_WRONG_PASSWORD";
+    hal_.on_decode_debug(dbg);
+    enter_feedback_no(true);
+  }
 }
 
 void LockController::tick() {
@@ -246,18 +331,25 @@ void LockController::tick() {
             std::min<uint32_t>(gap_before, UINT16_MAX));
         decoder_.on_press_release(clamped_press, clamped_gap);
         last_release_ms_ = last_raw_change_ms_;
+        hal_.on_tap_debug({decoder_.symbol_count(), clamped_press, clamped_gap,
+                           decoder_.live_dot_ms(), decoder_.submit_timeout_ms(),
+                           false});
       }
     }
   }
 
   // Stuck-button guard while held down.
   if (state_ == LockState::kReceiving && stable_pressed_ && !stuck_aborted_) {
-    if (static_cast<uint32_t>(now - press_start_ms_) >
-        AdaptiveMorseDecoder::kStuckPressMs) {
+    const uint32_t held_ms = static_cast<uint32_t>(now - press_start_ms_);
+    if (held_ms > AdaptiveMorseDecoder::kStuckPressMs) {
       stuck_aborted_ = true;
       hal_.set_led(false);
       hal_.set_buzzer_hz(0);
       decoder_.reset_buffer();
+      hal_.on_tap_debug({0,
+                         static_cast<uint16_t>(std::min<uint32_t>(held_ms, UINT16_MAX)),
+                         0, decoder_.live_dot_ms(), decoder_.submit_timeout_ms(),
+                         true});
     }
   }
 

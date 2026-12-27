@@ -52,6 +52,12 @@ Each port's `12V +` lead passes through its own **1 A–2 A inline fuse** (mount
 
 ## Wiring Diagrams
 
+### Vector Schematic
+
+![DitDah Latch Wiring Diagram](./docs/wiring_diagram.svg)
+
+*(Regenerate anytime after layout tweaks with `python tools/generate_wiring_svg.py`.)*
+
 ### Mermaid Block Diagram
 
 ```mermaid

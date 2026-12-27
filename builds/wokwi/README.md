@@ -4,12 +4,17 @@ Test the full `morse_core` firmware interactively in your browser (**no hardware
 
 ## Simulated Circuit (`diagram.json`)
 
+Wokwi does not include built-in parts for an `LR7843` opto-MOSFET or a 12V solenoid lock, so the simulator uses a **relay module** (switching the green `LOCK` LED) plus a **servo latch arm** to mirror `GPIO1`.
+
 | Wokwi Part | ESP32-C6 Pin | Matches `HARDWARE.md` |
 | :--- | :---: | :--- |
-| Red push button (`MORSE (D0)`) | `GPIO0` → `GND` | Gebildet 12mm button (`Green #1`/`#2`, `INPUT_PULLUP`) |
-| Green LED (`LOCK (D1)`) + `220 Ω` | `GPIO1` → `GND` | `LR7843` MOSFET + 12V lock energized indicator |
+| Red push button (`MORSE (GPIO0)`) | `GPIO0` → `GND` | Gebildet 12mm button (`Green #1`/`#2`, `INPUT_PULLUP`) |
+| Relay module (`relay1`, `npn`) + green LED (`LOCK (NO)`) | `GPIO1` → `relay1:IN`, `5V` → `COM`, `NO` → LED | `LR7843` MOSFET switch + 12V lock energized indicator |
+| Servo latch (`servo_lock`) | `GPIO4` (`PWM`), `5V`, `GND` | Visual stand-in for physical bolt retraction (`0°` locked / `180°` open) |
 | Piezo buzzer (`bz1`) + `100 Ω` | `GPIO2` → `GND` | 3.3V passive piezo buzzer (audible in browser!) |
-| Red LED (`BTN LED (D3)`) + `220 Ω` | `GPIO21` → `GND` | Gebildet 12mm built-in red LED |
+| Red LED (`BTN LED (GPIO21)`) + `220 Ω` | `GPIO21` → `GND` | Gebildet 12mm built-in red LED |
+
+> **Emulator Speed Note:** The exported Wokwi sketch defaults to **`100` PBKDF2 iterations** (instead of `10,000` on real hardware via `tools/hash_secret.py`) so valid sequences evaluate instantly instead of stalling Wokwi's browser RISC-V CPU emulator.
 
 ## Option A — Run in Your Browser (Fastest, 3 Steps)
 

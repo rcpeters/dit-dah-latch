@@ -179,9 +179,9 @@ The decoder accepts human Morse tapping across **5–30 WPM** without hard-codin
 | Dot (`.`) | `1T` | Short press (`< τ`) |
 | Dash (`-`) | `3T` | Long press (`≥ τ`) |
 | Intra-character gap | `< 2.2T` | Elements within the same letter/digit |
-| Character gap | `≥ 2.2T` and `< 5.5T` | Separates letters/digits inside one token |
-| Word gap (space) | `≥ 5.5T` | Separates tokens (e.g., around `SET`) |
-| Submit timeout | `clamp(11T, 1800 ms, 3000 ms)` | Ends sequence cleanly without cutting off `7T` word gaps |
+| Character gap | `≥ 2.2T` and `< 6.5T` | Separates letters/digits inside one token |
+| Word gap (space) | `≥ 6.5T` | Separates tokens (e.g., around `SET`) |
+| Submit timeout | `clamp(11T, 2200 ms, 3200 ms)` | Forgives `1.2–2.0 s` thinking pauses between letters without prematurely submitting |
 
 ### Two-Phase Decoding
 
@@ -291,9 +291,8 @@ DecodedSequence AdaptiveMorseDecoder::finalize_sequence() {
 
 | Token Count | Pattern | Behavior |
 | :---: | :--- | :--- |
-| **1 token** | `<Attempt>` | Reject if any `?` present. Verify `<Attempt>` against NVS hash in constant time. Match → `UNLOCKING` (`fail_cnt = 0`); mismatch → `FEEDBACK_NO` (`fail_cnt++`). |
-| **5 tokens** | `<Current> SET <New1> SET <New2>` | 1. Verify no `?` in any token.<br>2. Verify `<Current>` against NVS hash (constant time).<br>3. Verify tokens #2 and #4 equal `"SET"`.<br>4. Verify `<New1> == <New2>`, length 3–12, alphanumeric only, `<New1> != "SET"`.<br>5. Generate fresh **16-byte TRNG salt** (`esp_fill_random`), compute **`PBKDF2-HMAC-SHA256`** (`10,000` iterations via mbedTLS), commit atomically to NVS, reset `fail_cnt = 0`, transition to `FEEDBACK_OK`. |
-| **Any other** | `2, 3, 4, or ≥ 6 tokens` | Reject immediately → `FEEDBACK_NO` (`fail_cnt++`). |
+| **Unlock attempt (no double `SET`)** | `<Attempt>` *(or split tokens like `O WL`)* | Reject if any `?` present. Join all tokens (e.g., `O` + `WL` → `OWL`) up to 12 chars and verify in constant time against NVS hash. Match → `UNLOCKING` (`fail_cnt = 0`); mismatch → `FEEDBACK_NO` (`fail_cnt++`). |
+| **Password change (2 standalone `SET` tokens)** | `<Current> SET <New1> SET <New2>` *(extra pauses inside segments allowed)* | 1. Verify no `?` in any token.<br>2. Join tokens before the first `SET` (`<Current>`), between both `SET`s (`<New1>`), and after the second `SET` (`<New2>`).<br>3. Verify `<Current>` against NVS hash (constant time).<br>4. Verify `<New1> == <New2>`, length 3–12, alphanumeric only, `<New1> != "SET"`.<br>5. Generate fresh **16-byte TRNG salt** (`esp_fill_random`), compute **`PBKDF2-HMAC-SHA256`** (`10,000` iterations via mbedTLS), commit atomically to NVS, reset `fail_cnt = 0`, transition to `FEEDBACK_OK`. |
 
 > **Example Password Change:** If the current password is `OWL` and the new password is `FOX`:
 > `OWL` *(word gap)* `SET` *(word gap)* `FOX` *(word gap)* `SET` *(word gap)* `FOX` → *(submit timeout)* → flashes/beeps `"OK"`.
@@ -425,7 +424,7 @@ class AdaptiveMorseDecoder {
 
   void reset_buffer();
   void on_press_release(uint16_t press_ms, uint16_t gap_before_ms);
-  uint32_t submit_timeout_ms() const;           // clamp(11 * T_dot, 1800, 3000)
+  uint32_t submit_timeout_ms() const;           // clamp(11 * T_dot, 2200, 3200)
   DecodedSequence finalize_sequence();          // Hybrid EMA + 1D 2-cluster split
   void commit_accepted_speed();                 // Updates persistent EMA baseline
   float current_wpm() const;

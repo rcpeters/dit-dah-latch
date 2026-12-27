@@ -43,6 +43,7 @@ class LockController {
   LockState state() const { return state_; }
   bool is_unlocked() const { return state_ == LockState::kUnlocking; }
   bool is_locked_out() const { return state_ == LockState::kLockedOut; }
+  bool is_default_password() const { return passwords_.is_default_password(); }
   uint8_t fail_count() const { return fail_count_; }
   float last_wpm() const { return last_wpm_; }
 

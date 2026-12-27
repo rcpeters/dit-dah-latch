@@ -51,7 +51,12 @@ def format_bytes(data: bytes) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Export single-file Wokwi sketch (.ino).")
     parser.add_argument("--password", default="OWL", help="Demo password (default: OWL)")
-    parser.add_argument("--iterations", type=int, default=10000, help="PBKDF2 iterations")
+    parser.add_argument(
+        "--iterations",
+        type=int,
+        default=100,
+        help="PBKDF2 iterations (default: 100 for responsive Wokwi emulation; real hardware uses 10000)",
+    )
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT, help="Output .ino path")
     args = parser.parse_args()
 

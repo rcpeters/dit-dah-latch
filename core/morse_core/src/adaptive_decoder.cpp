@@ -89,11 +89,12 @@ void AdaptiveMorseDecoder::on_press_release(uint16_t press_ms,
 
 uint32_t AdaptiveMorseDecoder::submit_timeout_ms() const {
   const float raw = 11.0f * t_dot_live_;
-  return static_cast<uint32_t>(std::clamp(raw, 1800.0f, 3000.0f));
+  return static_cast<uint32_t>(std::clamp(raw, 2200.0f, 3200.0f));
 }
 
 DecodedSequence AdaptiveMorseDecoder::finalize_sequence() {
   DecodedSequence out{};
+  last_debug_ = DecodeDebugInfo{};
   if (count_ == 0) {
     return out;
   }
@@ -110,8 +111,9 @@ DecodedSequence AdaptiveMorseDecoder::finalize_sequence() {
   last_clustered_ = false;
   has_pending_speed_ = false;
 
-  const bool mixed_lengths =
-      (p_min > 0) && (static_cast<float>(p_max) / static_cast<float>(p_min) >= 1.8f);
+  const float ratio =
+      (p_min > 0) ? (static_cast<float>(p_max) / static_cast<float>(p_min)) : 0.0f;
+  const bool mixed_lengths = (p_min > 0) && (ratio >= 1.8f);
 
   if (mixed_lengths) {
     // Phase 2: 1D 2-means cluster refinement seeded at min and max presses.
@@ -152,11 +154,30 @@ DecodedSequence AdaptiveMorseDecoder::finalize_sequence() {
 
   out.wpm = 1200.0f / t_seq;
 
+  last_debug_.symbol_count = count_;
+  last_debug_.p_min_ms = p_min;
+  last_debug_.p_max_ms = p_max;
+  last_debug_.ratio = ratio;
+  last_debug_.clustered = last_clustered_;
+  last_debug_.t_seq_ms = t_seq;
+  last_debug_.tau_seq_ms = tau_seq;
+  last_debug_.wpm = out.wpm;
+
+  size_t raw_pos = 0;
+  auto append_raw = [&](char c) {
+    if (raw_pos + 1 < sizeof(last_debug_.raw_symbols)) {
+      last_debug_.raw_symbols[raw_pos++] = c;
+      last_debug_.raw_symbols[raw_pos] = '\0';
+    }
+  };
+
   char glyph[8] = {};
   size_t glen = 0;
   for (size_t i = 0; i < count_; ++i) {
+    const char sym = (static_cast<float>(buf_[i].press_ms) < tau_seq) ? '.' : '-';
+    append_raw(sym);
     if (glen < sizeof(glyph) - 1) {
-      glyph[glen++] = (static_cast<float>(buf_[i].press_ms) < tau_seq) ? '.' : '-';
+      glyph[glen++] = sym;
     } else {
       out.has_unknown = true;
     }
@@ -168,11 +189,35 @@ DecodedSequence AdaptiveMorseDecoder::finalize_sequence() {
       glyph[glen] = '\0';
       out.append_char(morse_table_lookup(std::string_view(glyph, glen)));
       glen = 0;
-      if (!is_last && static_cast<float>(gap) >= 5.5f * t_seq) {
-        out.end_word();
+      if (!is_last) {
+        if (static_cast<float>(gap) >= 6.5f * t_seq) {
+          out.end_word();
+          append_raw(' ');
+          append_raw('/');
+          append_raw(' ');
+        } else {
+          append_raw(' ');
+        }
       }
     }
   }
+
+  last_debug_.word_count = out.word_count;
+  last_debug_.has_unknown = out.has_unknown;
+  last_debug_.overflow = out.overflow;
+  size_t txt_pos = 0;
+  for (size_t w = 0; w < out.word_count; ++w) {
+    if (w > 0 && txt_pos + 1 < sizeof(last_debug_.decoded_text)) {
+      last_debug_.decoded_text[txt_pos++] = ' ';
+    }
+    const std::string_view word = out.word(w);
+    for (char c : word) {
+      if (txt_pos + 1 < sizeof(last_debug_.decoded_text)) {
+        last_debug_.decoded_text[txt_pos++] = c;
+      }
+    }
+  }
+  last_debug_.decoded_text[txt_pos] = '\0';
 
   count_ = 0;
   t_dot_live_ = t_dot_ema_;
